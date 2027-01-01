@@ -30,6 +30,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -38,7 +39,7 @@ import (
 )
 
 // Version is the library version. It surfaces through the default User-Agent.
-const Version = "1.8.0"
+const Version = "1.8.1"
 
 // DefaultUserAgent identifies this library in outbound requests.
 const DefaultUserAgent = "epo-ops-go/" + Version + " (patent.dev; +https://github.com/patent-dev/epo-ops)"
@@ -156,7 +157,31 @@ func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	// Perform request
-	return t.base.RoundTrip(req2)
+	resp, err := t.base.RoundTrip(req2)
+	if err != nil || !isUnrequestedJSON(req2, resp) {
+		return resp, err
+	}
+
+	// OPS sometimes answers a URL with a JSON copy whatever the Accept header
+	// says. The same URL with an extra query parameter returns the XML.
+	_ = resp.Body.Close() // Ignore close error, the response is replaced
+	req3 := req2.Clone(req2.Context())
+	query := req3.URL.Query()
+	query.Set("format", "xml")
+	req3.URL.RawQuery = query.Encode()
+	return t.base.RoundTrip(req3)
+}
+
+// isUnrequestedJSON reports whether a successful GET was answered with JSON
+// although it asked for XML or an image. Only the usage statistics are JSON by
+// design.
+func isUnrequestedJSON(req *http.Request, resp *http.Response) bool {
+	if req.Method != http.MethodGet || resp.StatusCode != http.StatusOK ||
+		strings.HasSuffix(req.URL.Path, "/stats/usage") {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	return err == nil && mediaType == "application/json"
 }
 
 // NewClient creates a new EPO OPS API client.

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -128,5 +129,56 @@ func TestDefaultUserAgent_ContainsSlugAndVersion(t *testing.T) {
 	}
 	if !strings.Contains(DefaultUserAgent, Version) {
 		t.Errorf("DefaultUserAgent %q missing version %q", DefaultUserAgent, Version)
+	}
+}
+
+// The two bodies are the real OPS answers for EP.1000000.A1 of 2027-01-01: JSON
+// for the plain URL although XML was requested, XML with the extra parameter.
+func TestGetBiblio_RefetchesUnrequestedJSON(t *testing.T) {
+	jsonBody, err := os.ReadFile("testdata/biblio-ep1000000-a1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xmlBody, err := os.ReadFile("testdata/biblio-ep1000000-a1.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "accesstoken") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"access_token":"t","expires_in":"3600","token_type":"Bearer"}`)
+			return
+		}
+		queries = append(queries, r.URL.RawQuery)
+		if r.URL.RawQuery == "" {
+			w.Header().Set("Content-Type", "application/json;charset=utf-8")
+			_, _ = w.Write(jsonBody)
+			return
+		}
+		w.Header().Set("Content-Type", "application/exchange+xml;charset=utf-8")
+		_, _ = w.Write(xmlBody)
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(&Config{
+		ConsumerKey:    "k",
+		ConsumerSecret: "s",
+		BaseURL:        srv.URL,
+		AuthURL:        srv.URL + "/auth/accesstoken",
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	biblio, err := c.GetBiblio(context.Background(), RefTypePublication, FormatDocDB, "EP.1000000.A1")
+	if err != nil {
+		t.Fatalf("GetBiblio: %v", err)
+	}
+	if biblio.DocNumber != "1000000" {
+		t.Errorf("DocNumber = %q, want 1000000", biblio.DocNumber)
+	}
+	if len(queries) != 2 || queries[1] != "format=xml" {
+		t.Errorf("queries = %q, want the plain URL, then format=xml", queries)
 	}
 }
